@@ -1,6 +1,20 @@
 # leak_audit —— 训练集泄漏审计（独立工具）
 
-**Tested on RCSB ligands (7/7 passed)** · self-test 4/4
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24939278.svg)](https://doi.org/10.5281/zenodo.24939278)
+
+**DOI**：`10.5281/zenodo.24939278` · **GitHub**：https://github.com/SiYanPo/leak_audit · **交互 Demo**：https://leakaudit-mdjnam62yxdqf6zfcrz5en.streamlit.app/
+
+```bibtex
+@software{leak_audit_2026,
+  title  = {leak_audit: Training-set leakage audit for structure-based virtual screening},
+  author = {SiYanPo},
+  year   = {2026},
+  doi    = {10.5281/zenodo.24939278},
+  url    = {https://github.com/SiYanPo/leak_audit}
+}
+```
+
+**Tested on RCSB ligands (7/7) + near cases (3/3)** · self-test 4/4
 
 一个**单文件、零项目依赖**的 CLI：检查你的评估分子是否出现在模型训练集里。
 
@@ -57,8 +71,17 @@ python leak_audit.py --regression-rcsb /path/to/library.sdf \
 
 `--regression-rcsb` 是**真实数据回归**（区别于 self-test 的构造用例）：从 RCSB 下载
 STL/EMO/QUE/LU2/AGI/KMP/GEN 的 `ideal.sdf`，与库内同名分子比 ECFP4，
-要求 7 个全部 `LEAK` 且 Tanimoto ≥0.99。通过时输出
-`badge: Tested on RCSB ligands (7/7 passed)`。
+要求 7 个全部 `LEAK` 且 Tanimoto ≥0.99。
+
+v5.41.0 补充了**近邻区间回归**（原测试只覆盖 Tanimoto=1.000 的上界）：
+
+| 案例 | Tanimoto | 期望判定 |
+|---|---|---|
+| quercetin vs kaempferol | 0.7838 | **LEAK**（≥0.70；评审曾写「NEAR」，与该阈值定义冲突，未采纳） |
+| genistein vs daidzein | 0.5897 | **NEAR** |
+| resveratrol vs caffeine | 0.0476 | **NO_NEIGHBOR** |
+
+通过时输出 `badge: Tested on RCSB ligands (7/7) + near cases (3/3)`。
 
 用于 CI 时，把这一步作为 job：
 
@@ -162,7 +185,18 @@ USRCAT 需要 **3D 构象**，比 ECFP4 慢一个量级，建议只对「你最�
 **真实 bioisostere 只有 0.25–0.62，达不到 0.80。** 0.80 是拍出来的数字，
 用了它会把所有真实 bioisostere 判成「形状不同」，反而漏掉最该复核的案例。
 
-**可用的判据**：`> 本库 p99`（本库 0.385）视为「形状显著相似」。
+**可用的判据**：`> 本库 p99`（中药库 0.385）视为「形状显著相似」。
+
+**0.385 是本库特定值，禁止跨库直接套用。** 已实测：同一函数在 ChEMBL EGFR
+96 分子库上给出 p99 = **0.2805**（p50 0.1515、p95 0.2269），与中药库 0.385 明显不同。
+换库必须调用自动标定：
+
+```python
+from usrcat_blindspot_demo import calibrate_p99
+bg = calibrate_p99("your_library.sdf")   # -> {"usrcat_p99": ..., "n_pairs": ...}
+cutoff = bg["usrcat_p99"]
+```
+
 但这也只是相对判据——本库实测的盲区对确实存在：
 `myrcene vs β-caryophyllene` 的 ECFP4 仅 **0.042**，USRCAT **0.714**（远高于 p99）。
 

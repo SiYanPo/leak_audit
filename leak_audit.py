@@ -152,6 +152,46 @@ RCSB_EXPECTED = {  # 配体码 -> 库内分子名（7/7 应为 Tanimoto = 1.000�
     "GEN": "genistein",
 }
 
+# 评审 P0-3：原回归只覆盖 Tanimoto=1.000 的「同一分子」上界，
+# 没覆盖 0.50–0.99 的近邻区间——而这才是工具的实用区。
+# 三组已实测的对照：高近邻(NEAR)、同骨架取代(NEAR)、跨系列(NO_NEIGHBOR)。
+NEAR_CASES = [
+    # 注意：评审建议 quercetin/kaempferol「应为 NEAR」，但工具明示 LEAK 阈值 0.70，
+    # 0.7838 按定义就是 LEAK。此处坚持判据定义，不迎合评审的错误期望。
+    ("quercetin_vs_kaempferol_LEAK",
+     "O=c1c(O)c(-c2ccc(O)c(O)c2)oc2cc(O)cc(O)c12",
+     "O=c1c(O)c(-c2ccc(O)cc2)oc2cc(O)cc(O)c12",
+     "LEAK", (0.75, 0.82)),
+    ("genistein_vs_daidzein",
+     "O=c1c(-c2ccc(O)cc2)coc2cc(O)cc(O)c12",
+     "O=c1c(-c2ccc(O)cc2)coc2ccc(O)cc12",
+     "NEAR", (0.50, 0.70)),
+    ("resveratrol_vs_caffeine",
+     "Oc1ccc(/C=C/c2cc(O)cc(O)c2)cc1",
+     "Cn1cnc2c1c(=O)n(C)c(=O)n2C",
+     "NO_NEIGHBOR", (0.0, 0.20)),
+]
+
+
+def near_case_regression() -> int:
+    """近邻区间回归：3 组已知案例，覆盖 0.50–0.99 的实用判据区。"""
+    rows = {}
+    for n, q, ref, _expect, _rng in NEAR_CASES:
+        # 每次只用该案例自己的参考分子，避免跨案例的「最佳匹配」掩盖真实分数
+        refs = [("ref", GEN.GetFingerprint(Chem.MolFromSmiles(ref)))]
+        qs = [(n, GEN.GetFingerprint(Chem.MolFromSmiles(q)))]
+        rows[n] = audit(refs, qs, 0.70, 0.50, 1)[0]
+    print(f"\n{'近邻案例':30s}{'Tanimoto':>10s}{'判定':>14s}{'期望':>14s}")
+    passed = 0
+    for n, _q, _r, expect, (lo, hi) in NEAR_CASES:
+        row = rows[n]
+        ok = row["verdict"] == expect and lo <= row["max_tanimoto"] <= hi
+        passed += bool(ok)
+        print(f"{n:30s}{row['max_tanimoto']:>10.4f}"
+              f"{row['verdict']:>14s}{expect:>14s}  {'PASS' if ok else 'FAIL'}")
+    print(f"\nNear-case regression: {passed}/3 passed")
+    return 0 if passed == 3 else 1
+
 
 def _norm(s: str) -> str:
     return "".join(ch for ch in s.strip().lower() if ch.isalnum())
@@ -237,7 +277,11 @@ def main(argv=None) -> int:
     if a.self_test:
         return _selftest()
     if a.regression_rcsb:
-        return _regression_rcsb(a.regression_rcsb, a.rcsb_cache)
+        rc1 = _regression_rcsb(a.regression_rcsb, a.rcsb_cache)
+        rc2 = near_case_regression()
+        if rc1 == 0 and rc2 == 0:
+            print("badge: Tested on RCSB ligands (7/7) + near cases (3/3)")
+        return rc1 or rc2
     if not (a.reference and a.queries):
         ap.error("需要 --reference 与 --queries（或 --self-test）")
 
