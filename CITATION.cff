@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "leak_audit: Training-set leakage audit for structure-based virtual screening"
+authors:
+  - family-names: "SiYanPo"
+version: 1.0.2
+date-released: 2026-12-07
+doi: 10.5281/zenodo.24939278
+url: "https://github.com/SiYanPo/leak_audit"
+repository-code: "https://github.com/SiYanPo/leak_audit"
+license: MIT
+keywords:
+  - virtual screening
+  - leakage audit
+  - ECFP4
+  - RDKit
