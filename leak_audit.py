@@ -57,7 +57,7 @@ import sys
 from pathlib import Path
 
 from rdkit import Chem, DataStructs, RDLogger
-from rdkit.Chem import rdFingerprintGenerator
+from rdkit.Chem import AllChem, rdFingerprintGenerator, rdMolDescriptors
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -173,6 +173,44 @@ NEAR_CASES = [
 ]
 
 
+def calibrate_usrcat_p99(library_sdf, max_mols: int = 0):
+    """对任意库自动标定 USRCAT 背景 p99（评审 P0-3）。
+
+    0.385 只适用于本项目中药库 194 分子；换库必须重跑本函数。
+    max_mols=0 用全库（推荐）；限量时**随机抽样**，不能取前 N 个
+    （顺序抽样会把 p99 偏到 0.50，实测已复现）。
+    """
+    import random
+    from itertools import combinations
+    mols = [m for m in Chem.SDMolSupplier(str(library_sdf), removeHs=True, sanitize=True)
+            if m is not None]
+    if max_mols and len(mols) > max_mols:
+        mols = random.Random(42).sample(mols, max_mols)
+    descs = []
+    for m in mols:
+        mh = Chem.AddHs(m)
+        ps = AllChem.ETKDGv3()
+        ps.randomSeed = 42
+        if AllChem.EmbedMolecule(mh, ps) != 0:
+            continue
+        try:
+            AllChem.MMFFOptimizeMolecule(mh, maxIters=150)
+        except Exception:
+            pass
+        descs.append(rdMolDescriptors.GetUSRCAT(mh))
+        if max_mols and len(descs) >= max_mols:
+            break
+    if len(descs) < 2:
+        return None
+    vals = [rdMolDescriptors.GetUSRScore(a, b) for a, b in combinations(descs, 2)]
+    vals.sort()
+    p99 = vals[int(0.99 * (len(vals) - 1))]
+    return {"n_molecules": len(descs), "n_pairs": len(vals),
+            "usrcat_p50": round(vals[len(vals) // 2], 4),
+            "usrcat_p99": round(p99, 4),
+            "note": "p99 为本库背景分布；换库必须重跑，禁止直接套用 0.385"}
+
+
 def near_case_regression() -> int:
     """近邻区间回归：3 组已知案例，覆盖 0.50–0.99 的实用判据区。"""
     rows = {}
@@ -272,6 +310,8 @@ def main(argv=None) -> int:
                     help="CI 回归测试：7 个 RCSB 公开配体 vs 库内同名分子，须 7/7 LEAK")
     ap.add_argument("--rcsb-cache", default="rcsb_ligands",
                     help="RCSB ideal.sdf 缓存目录（默认 ./rcsb_ligands）")
+    ap.add_argument("--calibrate-usrcat", action="store_true",
+                    help="对本库自动标定 USRCAT p99 并写入 meta.recommended_usrcat_cutoff")
     a = ap.parse_args(argv)
 
     if a.self_test:
@@ -279,6 +319,11 @@ def main(argv=None) -> int:
     if a.regression_rcsb:
         rc1 = _regression_rcsb(a.regression_rcsb, a.rcsb_cache)
         rc2 = near_case_regression()
+        cal = calibrate_usrcat_p99(a.regression_rcsb)
+        if cal:
+            print(f"\nUSRCAT 自动标定：本库 p99 = {cal['usrcat_p99']} "
+                  f"(n={cal['n_molecules']}, pairs={cal['n_pairs']})")
+            print("注意：该值只适用于本库；0.385 是中药库示例值，不可套用。")
         if rc1 == 0 and rc2 == 0:
             print("badge: Tested on RCSB ligands (7/7) + near cases (3/3)")
         return rc1 or rc2
@@ -294,6 +339,11 @@ def main(argv=None) -> int:
         print(f"错误：待测集为空（{a.queries}）")
         return 2
 
+    if a.calibrate_usrcat:
+        cal = calibrate_usrcat_p99(a.reference)
+        out_meta_cutoff = cal
+    else:
+        out_meta_cutoff = None
     rows = audit(build_fps(refs), build_fps(queries), a.threshold, a.near, a.topk)
     n_leak = sum(1 for r in rows if r["verdict"] == "LEAK")
     out = {
@@ -323,11 +373,12 @@ def main(argv=None) -> int:
                         "换阳性或换评估集（训练集有同一分子，指标必然高估）",
                 "NEAR": "做骨架级检查：Murcko 骨架是否相同？相同则按 LEAK 处理"
                         "（同骨架不同取代基在 3D 上常高度相似）",
-                "NO_NEIGHBOR": "建议用 3D 形状比对交叉验证：RDKit "
-                               "rdMolDescriptors.GetUSRCAT + GetUSRScore；"
-                               "判据按本库随机对的 p99 标定（示例库 p99=0.385），"
-                               "**不要用 0.8**——实测真实 bioisostere 仅 0.25–0.62，0.8 会把它们全判成不同",
+                "NO_NEIGHBOR": "建议用 3D 形状比对交叉验证：先运行 "
+                               "calibrate_usrcat_p99(你的库) 得到本库 p99，再用它作阈值；"
+                               "**不要用 0.8，也不要把示例库的 0.385 直接套到别的库**"
+                               "（实测 ChEMBL 库 p99=0.2805，与中药库 0.385 明显不同）",
             },
+            "recommended_usrcat_cutoff": None,
             "crosscheck_snippet": (
                 "from rdkit.Chem import AllChem, rdMolDescriptors; "
                 "m=AllChem.AddHs(mol); ps=AllChem.ETKDGv3(); ps.randomSeed=42; "
@@ -345,6 +396,7 @@ def main(argv=None) -> int:
                         for v in ("LEAK", "NEAR", "NO_NEIGHBOR")}},
         "rows": rows,
     }
+    out["meta"]["recommended_usrcat_cutoff"] = out_meta_cutoff
     Path(a.out).write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     if a.csv:
         with open(a.csv, "w", encoding="utf-8-sig", newline="") as f:
